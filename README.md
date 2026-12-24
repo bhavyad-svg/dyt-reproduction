@@ -36,20 +36,27 @@ DyT starts at `alpha0 = 0.5` (the paper's default for non-LLM models) unless a r
 `emb` = a learnable scalar, starting at sqrt(384), that multiplies the input embedding (as in the paper's LLaMA setup).
 
 ## Results
-| setup | seeds | best val loss | final val loss | each seed (best) | ms/step |
-|---|---|---|---|---|---|
-| gpt_ln | 1,2,3 | 1.4637 ± 0.0040 | 1.697 ± 0.001 | 1.4631, 1.4680, 1.4600 | 122 |
-| gpt_dyt_a0.5 | 1,2 | 1.7657 ± 0.0235 | 1.766 ± 0.024 | 1.7491, 1.7824 | 143 |
-| gpt_dyt_a2 | 1,2 | 2.1064 ± 0.8299 | 2.110 ± 0.835 | 1.5196, 2.6933 | 133 |
-| gpt_dyt_a0.5_emb | 1 | 1.4500 | 1.451 | 1.4500 | 138 |
-| gpt_ln_emb | 1 | 1.4701 | 1.588 | 1.4701 | 127 |
+Mean ± standard deviation over 3 seeds.
 
-| setup | seeds | final test acc | best test acc | each seed (final) | s/epoch |
-|---|---|---|---|---|---|
-| vit_ln | 1 | 83.47% | 83.58% | 83.47% | 15.1 |
-| vit_dyt | 1 | 81.15% | 81.19% | 81.15% | 17.5 |
+| Text model (Shakespeare-char) | best val loss | final val loss | each seed (best) | ms/step |
+|---|---|---|---|---|
+| LayerNorm | 1.4637 ± 0.0040 | 1.697 ± 0.001 | 1.4631, 1.4680, 1.4600 | 122 |
+| LayerNorm + emb | 1.4616 ± 0.0114 | 1.585 ± 0.007 | 1.4701, 1.4659, 1.4487 | 128 |
+| DyT, alpha0 = 0.5 | 2.0781 ± 0.5413 | 2.078 ± 0.541 | 1.7491, 1.7824, 2.7029 | 139 |
+| DyT, alpha0 = 2 | 2.0163 ± 0.6072 | 2.019 ± 0.612 | 1.5196, 2.6933, 1.8361 | 136 |
+| **DyT, alpha0 = 0.5 + emb** | **1.4495 ± 0.0064** | **1.452 ± 0.006** | 1.4500, 1.4429, 1.4556 | 143 |
 
-Mean ± standard deviation over seeds. The remaining seeds (2 and 3) are training now; this table is updated as they finish.
+| Image model (CIFAR-10 ViT) | final test acc | best test acc | each seed (final) | s/epoch |
+|---|---|---|---|---|
+| LayerNorm | 83.67% ± 0.66 | 83.78% ± 0.65 | 83.47, 84.41, 83.13 | 15.1 |
+| DyT, alpha0 = 0.5 | 80.75% ± 0.51 | 80.87% ± 0.47 | 81.15, 80.92, 80.17 | 17.6 |
+
+**Text model.** Plain DyT does not reproduce here: with either starting α it gets stuck on some seeds (loss 2.7 on one seed each), so its mean is far worse and very noisy.
+With the learnable embedding scale, DyT matches LayerNorm. It is slightly lower (1.4495 vs 1.4637, below LayerNorm on all 3 seeds),
+but LayerNorm with the same scale (1.4616 ± 0.0114) overlaps it, so the honest reading is "on par", not "better".
+**Image model.** DyT is 2.9 points below LayerNorm, about 5 times the seed spread, so this gap is real for this small ViT;
+the paper reports parity for much larger ViTs on ImageNet.
+**Speed.** In plain PyTorch on a T4, DyT is 14–17% slower per step than LayerNorm, the opposite of the paper's reported speed-up (measured on much larger models and different hardware).
 
 The text model reports the best validation loss over training, as nanoGPT does (its reference is 1.4697).
 The image model reports test accuracy after the last epoch.
@@ -78,7 +85,7 @@ Only loosely. With `alpha0 = 2`, α rises with 1/std (log-log correlation 0.79 o
 ![](figures/curves_text.png)
 ![](figures/curves_vit.png)
 
-DyT with the default `alpha0 = 0.5` learns very slowly on the text model. `alpha0 = 2` is faster on seed 1 but got stuck near loss 2.7 on seed 2, and seed 3 was still at 3.35 at step 2290 when that run crashed. Adding the embedding scalar fixes the slow start and reaches the lowest best loss. LayerNorm reaches its best loss around step 1500 and then overfits; DyT with the embedding scalar keeps improving until the end.
+DyT with the default `alpha0 = 0.5` learns very slowly on the text model. `alpha0 = 2` is faster on seed 1 but got stuck near loss 2.7 on seed 2 (seed 3 reached 1.84). Adding the embedding scalar fixes the slow start and reaches the lowest best loss. LayerNorm reaches its best loss around step 1500 and then overfits; DyT with the embedding scalar keeps improving until the end.
 
 ## Next
 - Removal ladder: take DyT apart one piece at a time (α, γ/β, the tanh itself, which layers get it, warm-up), 3 seeds each, on both models.
