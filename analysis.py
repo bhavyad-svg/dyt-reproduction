@@ -262,6 +262,188 @@ def cmd_figures(a):
     print("FIGURES MADE:", sorted(made))
 
 
+LADDER = [  # (suffix, label); "ln" and "dyt" are the two references
+    ("ln", "LayerNorm"), ("dyt", "DyT"),
+    ("r1", "R1  no α (tanh x)"), ("r1b", "R1b α frozen"), ("r2", "R2  no γ, β"),
+    ("r3", "R3  hardtanh"), ("r3e", "R3e erf + shift (Derf)"), ("r3i", "R3i no squash (αx)"),
+    ("r4", "R4  no final norm"), ("r5a", "R5a DyT before attention only"),
+    ("r5b", "R5b DyT before MLP only"), ("r6", "R6  no warm-up"), ("r7", "R7  no normalization"),
+]
+
+
+def seeds_of(summ, base):
+    """[(seed, summary)] for every finished run named <base>_s<seed>."""
+    out = []
+    for name, s in summ.items():
+        if name.startswith(base + "_s") and name[len(base) + 2:].isdigit():
+            out.append((int(name[len(base) + 2:]), s))
+    return sorted(out, key=lambda t: t[0])
+
+
+def metric(s, vit):
+    """Lower-is-better for text (best val loss), higher-is-better for images (final accuracy, %)."""
+    if s.get("diverged"):
+        return None
+    v = s.get("final_acc") if vit else s.get("best_val")
+    return None if v is None else (100 * v if vit else v)
+
+
+def ladder_rows(summ, vit):
+    p = "vit" if vit else "gpt"
+    base = {"ln": f"{p}_ln", "dyt": f"{p}_dyt" if vit else "gpt_dyt_a0.5_emb"}
+    rows = []
+    for suf, label in LADDER:
+        runs = seeds_of(summ, base.get(suf, f"{p}_{suf}"))
+        vals = [metric(s, vit) for _, s in runs]
+        nd = sum(bool(s.get("diverged")) for _, s in runs)
+        rows.append((label, [v for v in vals if v is not None], nd, len(runs)))
+    return rows
+
+
+def plot_ladder(rows, vit, out):
+    fig, ax = plt.subplots(figsize=(7.5, 0.42 * len(rows) + 1.2))
+    ys = np.arange(len(rows))[::-1]
+    ok = [np.mean(v) for _, v, _, _ in rows if v]
+    if not ok:
+        raise RuntimeError("no finished ladder runs yet")
+    lo, hi = min(min(v) for _, v, _, _ in rows if v), max(max(v) for _, v, _, _ in rows if v)
+    pad = 0.08 * (hi - lo + 1e-9)
+    for y, (label, v, nd, n) in zip(ys, rows):
+        color = "tab:gray" if label in ("LayerNorm", "DyT") else "tab:blue"
+        if v:
+            ax.errorbar(np.mean(v), y, xerr=np.std(v, ddof=1) if len(v) > 1 else 0, fmt="o", color=color, capsize=3)
+            ax.scatter(v, [y] * len(v), s=10, color=color, alpha=0.5, zorder=3)
+        note = (f"diverged {nd}/{n}" if nd else "") if n else "not run yet"
+        if note:
+            ax.text(hi + pad, y, note, va="center", fontsize=8, color="crimson")
+    ref = {label: np.mean(v) for label, v, _, _ in rows if label in ("LayerNorm", "DyT") and v}
+    for label, ls in (("LayerNorm", ":"), ("DyT", "--")):
+        if label in ref:
+            ax.axvline(ref[label], color="gray", ls=ls, lw=1)
+    ax.set_yticks(ys)
+    ax.set_yticklabels([r[0] for r in rows], fontsize=9)
+    ax.set_xlim(lo - pad, hi + 6 * pad)
+    ax.set_xlabel("final test accuracy (%) — higher is better" if vit else "best validation loss — lower is better")
+    ax.set_title(("CIFAR-10 ViT" if vit else "Shakespeare-char") + ": removal ladder (mean ± std over seeds)")
+    ax.grid(axis="x", alpha=0.3)
+    fig.tight_layout(); fig.savefig(out, dpi=150); plt.close(fig)
+    print("saved", out)
+
+
+def ladder_table(rows, vit):
+    unit = "final test acc (%)" if vit else "best val loss"
+    L = [f"| variant | seeds | {unit} | each seed | diverged |", "|---|---|---|---|---|"]
+    for label, v, nd, n in rows:
+        if not n:
+            continue
+        f = (lambda x: f"{x:.2f}") if vit else (lambda x: f"{x:.4f}")
+        m = "-" if not v else f(np.mean(v)) + (f" ± {f(np.std(v, ddof=1))}" if len(v) > 1 else "")
+        L.append(f"| {label.replace('  ', ' ')} | {n} | {m} | {', '.join(map(f, v))} | {nd}/{n} |")
+    return "\n".join(L)
+
+
+def plot_alpha0(summ, out):
+    xs, ys, ds = [], [], []
+    for a0 in ("0.1", "0.5", "1", "2", "4"):
+        v = [metric(s, False) for _, s in seeds_of(summ, f"gpt_dyt_a{a0}_emb")]
+        if v:
+            good = [x for x in v if x is not None]
+            xs.append(float(a0)); ys.append(np.mean(good) if good else np.nan); ds.append(len(v) - len(good))
+    if not xs:
+        raise RuntimeError("no alpha0 sweep runs yet")
+    fig, ax = plt.subplots(figsize=(5.5, 3.8))
+    ax.plot(xs, ys, "o-", label="DyT + embedding scale")
+    for x, y, d in zip(xs, ys, ds):
+        if d:
+            ax.annotate(f"{d} diverged", (x, y), fontsize=8, color="crimson")
+    ln = [metric(s, False) for _, s in seeds_of(summ, "gpt_ln")]
+    if ln:
+        ax.axhline(np.mean(ln), color="gray", ls=":", label="LayerNorm")
+    ax.set_xscale("log"); ax.set_xlabel("starting α (alpha0)"); ax.set_ylabel("best validation loss")
+    ax.set_title("Shakespeare-char: effect of the starting α"); ax.grid(alpha=0.3); ax.legend()
+    fig.tight_layout(); fig.savefig(out, dpi=150); plt.close(fig)
+    print("saved", out)
+
+
+def lr_prec_table(summ):
+    L = ["| norm | precision | lr 3e-4 | lr 1e-3 | lr 3e-3 |", "|---|---|---|---|---|"]
+    any_ = False
+    for n, base in (("LayerNorm", "gpt_ln"), ("DyT", "gpt_dyt")):
+        for p in ("fp16", "fp32"):
+            cells = []
+            for lr in ("3e-4", "1e-3", "3e-3"):
+                if lr == "1e-3" and p == "fp16":
+                    runs = seeds_of(summ, "gpt_ln" if n == "LayerNorm" else "gpt_dyt_a0.5_emb")[:1]
+                else:
+                    runs = seeds_of(summ, f"{base}_lr{lr}_{p}")
+                if not runs:
+                    cells.append("-"); continue
+                any_ = True
+                v = metric(runs[0][1], False)
+                cells.append("diverged" if v is None else f"{v:.4f}")
+            L.append(f"| {n} | {p} | " + " | ".join(cells) + " |")
+    return "\n".join(L) if any_ else ""
+
+
+def transfer_table(summ):
+    L = ["| norm | start | CIFAR-100 final acc (%) | each seed |", "|---|---|---|---|"]
+    any_ = False
+    for n in ("ln", "dyt"):
+        for how, lab in (("ft", "from CIFAR-10 model"), ("scratch", "from scratch")):
+            v = [metric(s, True) for _, s in seeds_of(summ, f"c100_{n}_{how}")]
+            v = [x for x in v if x is not None]
+            if not v:
+                continue
+            any_ = True
+            m = f"{np.mean(v):.2f}" + (f" ± {np.std(v, ddof=1):.2f}" if len(v) > 1 else "")
+            L.append(f"| {'LayerNorm' if n == 'ln' else 'DyT'} | {lab} | {m} | {', '.join(f'{x:.2f}' for x in v)} |")
+    return "\n".join(L) if any_ else ""
+
+
+def make_results(summ, fig_dir):
+    """Ladder plots and all result tables from run summaries. Returns (images made, markdown)."""
+    os.makedirs(fig_dir, exist_ok=True)
+    made, md = {}, []
+    for vit, name in ((False, "ladder_text"), (True, "ladder_vit")):
+        rows = ladder_rows(summ, vit)
+        try:
+            plot_ladder(rows, vit, os.path.join(fig_dir, name + ".png"))
+            made[name] = os.path.join(fig_dir, name + ".png")
+            md += [f"### Removal ladder, {'CIFAR-10 ViT' if vit else 'Shakespeare-char'}", ladder_table(rows, vit), ""]
+        except Exception as e:
+            print(f"{name}: skipped ({e})")
+    try:
+        plot_alpha0(summ, os.path.join(fig_dir, "alpha0_sweep.png"))
+        made["alpha0_sweep"] = os.path.join(fig_dir, "alpha0_sweep.png")
+    except Exception as e:
+        print(f"alpha0_sweep: skipped ({e})")
+    for title, t in (("Learning rate × precision (text model, seed 1)", lr_prec_table(summ)),
+                     ("CIFAR-100 transfer (30 epochs)", transfer_table(summ))):
+        if t:
+            md += [f"### {title}", t, ""]
+    return made, "\n".join(md)
+
+
+def cmd_results(a):
+    """Ladder and sweep figures and tables from W&B run summaries (CPU, seconds)."""
+    import wandb
+    api = wandb.Api()
+    summ = {}
+    for r in api.runs(a.project):
+        if r.state == "finished":
+            summ[r.name] = {k: r.summary.get(k) for k in ("best_val", "final_acc", "best_acc", "diverged")}
+    made, md = make_results(summ, a.fig_dir)
+    with open(os.path.join(a.fig_dir, "results.md"), "w") as f:
+        f.write(md)
+    print(md)
+    if made:
+        wandb.init(project=a.project, name="results", job_type="analysis")
+        wandb.log({k: wandb.Image(v) for k, v in made.items()})
+        wandb.save(os.path.join(a.fig_dir, "results.md"), base_path=a.fig_dir, policy="now")
+        wandb.finish()
+    print("RESULTS MADE:", sorted(made))
+
+
 def cmd_summary(a):
     groups = {}
     for f in sorted(glob.glob(os.path.join(a.out_dir, "*", "result.json"))):
@@ -296,6 +478,8 @@ def main():
     s = sub.add_parser("figures"); s.add_argument("--project", default="dyt-repro-main")
     s.add_argument("--fig_dir", default="figures"); s.add_argument("--data_dir", default="data")
     s.set_defaults(f=cmd_figures)
+    s = sub.add_parser("results"); s.add_argument("--project", default="dyt-repro-main")
+    s.add_argument("--fig_dir", default="figures"); s.set_defaults(f=cmd_results)
     s = sub.add_parser("summary"); s.add_argument("--out_dir", default="out"); s.set_defaults(f=cmd_summary)
     a = p.parse_args()
     a.f(a)
