@@ -78,8 +78,12 @@ def fit_tanh(x, y):
 
 
 def cmd_scurve(a):
+    plot_scurve(a.ckpt, a.data_dir, a.out)
+
+
+def plot_scurve(ckpt, data_dir, out):
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model, batch = load_model_and_batch(a.ckpt, a.data_dir, device)
+    model, batch = load_model_and_batch(ckpt, data_dir, device)
     rec = record_layernorm_io(model, batch)
     n = len(rec)
     pick = sorted(set(np.linspace(0, n - 1, min(8, n)).round().astype(int)))
@@ -101,15 +105,20 @@ def cmd_scurve(a):
         ax.legend(fontsize=7, loc="upper left")
     for ax in list(axs.flat)[len(pick):]:
         ax.axis("off")
-    fig.suptitle(f"LayerNorm input vs output in a trained model ({os.path.basename(os.path.dirname(a.ckpt))})")
+    fig.suptitle(f"LayerNorm input vs output in a trained model ({os.path.basename(os.path.dirname(ckpt))})")
     fig.tight_layout()
-    fig.savefig(a.out, dpi=150)
-    print("saved", a.out)
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    print("saved", out)
 
 
 def cmd_alpha(a):
-    res = json.load(open(a.result))
-    hist = res["history"]
+    print(plot_alpha(json.load(open(a.result)), a.out))
+
+
+def plot_alpha(res, out):
+    """Returns the log-log correlation of |alpha| with 1/std over layers."""
+    hist = [h for h in res["history"] if any(k.startswith("alpha/") for k in h)]
     xkey = "iter" if "iter" in hist[0] else "epoch"
     names = sorted(k[len("alpha/"):] for k in hist[-1] if k.startswith("alpha/"))
     if not names:
@@ -130,9 +139,30 @@ def cmd_alpha(a):
     ax2.legend(fontsize=5, ncol=2)
     fig.suptitle(res["run"])
     fig.tight_layout()
-    fig.savefig(a.out, dpi=150)
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
     corr = np.corrcoef(np.log(inv), np.log(al))[0, 1] if len(names) > 2 else float("nan")
-    print(f"saved {a.out}; log-log correlation of α with 1/std over layers: {corr:.3f}")
+    print(f"saved {out}; log-log correlation of |α| with 1/std over {len(names)} layers: {corr:.3f}; "
+          f"|α| range {al.min():.4f} to {al.max():.3f}")
+    return corr
+
+
+def plot_curves(runs, out, title):
+    """runs: {label: history rows}. Validation loss (text) or test accuracy (image) during training."""
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    for label, hist in runs.items():
+        rows = [h for h in hist if h.get("val_loss") is not None or h.get("test_acc") is not None]
+        if not rows:
+            continue
+        xk, yk = ("iter", "val_loss") if rows[0].get("val_loss") is not None else ("epoch", "test_acc")
+        rows.sort(key=lambda h: h[xk])
+        ax.plot([h[xk] for h in rows], [h[yk] for h in rows], lw=1.4, label=label)
+    ax.set_xlabel(xk); ax.set_ylabel(yk.replace("_", " ")); ax.set_title(title)
+    if yk == "val_loss":
+        ax.set_ylim(1.3, 3.0)
+    ax.grid(alpha=0.3); ax.legend(fontsize=8)
+    fig.tight_layout(); fig.savefig(out, dpi=150); plt.close(fig)
+    print("saved", out)
 
 
 def cmd_table(a):
@@ -172,6 +202,65 @@ def cmd_fetch(a):
         print("fetched", r.name)
 
 
+def cmd_figures(a):
+    """All mid-evaluation figures from what is stored in W&B, logged back to W&B as images.
+    Runs on CPU, so it costs no GPU quota."""
+    import wandb
+    api = wandb.Api()
+    os.makedirs(a.fig_dir, exist_ok=True)
+    runs = {r.name: r for r in api.runs(a.project) if r.state == "finished"}
+    print("finished runs:", sorted(runs))
+    hist = lambda n: [dict(h) for h in runs[n].scan_history()] if n in runs else []
+    made = {}
+
+    def attempt(name, fn):
+        try:
+            fn()
+            made[name] = os.path.join(a.fig_dir, name + ".png")
+        except Exception as e:
+            print(f"{name}: skipped ({type(e).__name__}: {e})")
+
+    def ckpt(run, fname):
+        d = api.artifact(f"{a.project}/{run}-files:latest").download(os.path.join(a.fig_dir, "_ckpt", run))
+        path = os.path.join(d, fname)
+        if not os.path.exists(path):
+            raise FileNotFoundError(path)
+        os.makedirs(os.path.join(a.fig_dir, "_ckpt", run), exist_ok=True)
+        return path
+
+    def scurve(name, cands, fname):
+        for run in cands:
+            try:
+                p = ckpt(run, fname)
+            except Exception as e:
+                print(f"{name}: no {fname} for {run} ({type(e).__name__})")
+                continue
+            plot_scurve(p, a.data_dir, os.path.join(a.fig_dir, name + ".png"))
+            print(f"{name}: from {run}")
+            return
+        raise RuntimeError("no checkpoint found")
+
+    attempt("scurve_text", lambda: scurve("scurve_text", ["gpt_ln_s2", "gpt_ln_s3", "gpt_ln_s1"], "best.pt"))
+    attempt("scurve_vit", lambda: scurve("scurve_vit", ["vit_ln_s1", "vit_ln_s2", "vit_ln_s3"], "final.pt"))
+    for name, run in [("alpha_text", "gpt_dyt_a0.5_emb_s1"), ("alpha_text_a2", "gpt_dyt_a2_s1"),
+                      ("alpha_vit", "vit_dyt_s1")]:
+        attempt(name, lambda run=run, name=name: plot_alpha(
+            {"run": run, "history": hist(run)}, os.path.join(a.fig_dir, name + ".png")))
+    text = {lab: hist(n) for lab, n in [("LayerNorm (s1)", "gpt_ln_s1"), ("DyT α0=0.5 (s1)", "gpt_dyt_a0.5_s1"),
+                                        ("DyT α0=2 (s1)", "gpt_dyt_a2_s1"), ("DyT α0=2 (s2)", "gpt_dyt_a2_s2"),
+                                        ("DyT α0=0.5 + emb. scale (s1)", "gpt_dyt_a0.5_emb_s1")] if n in runs}
+    attempt("curves_text", lambda: plot_curves(text, os.path.join(a.fig_dir, "curves_text.png"),
+                                               "Shakespeare-char, validation loss"))
+    vit = {lab: hist(n) for lab, n in [("LayerNorm (s1)", "vit_ln_s1"), ("DyT α0=0.5 (s1)", "vit_dyt_s1")] if n in runs}
+    attempt("curves_vit", lambda: plot_curves(vit, os.path.join(a.fig_dir, "curves_vit.png"),
+                                              "CIFAR-10, test accuracy"))
+    if made:
+        wandb.init(project=a.project, name="figures", job_type="analysis")
+        wandb.log({k: wandb.Image(v) for k, v in made.items()})
+        wandb.finish()
+    print("FIGURES MADE:", sorted(made))
+
+
 def cmd_summary(a):
     groups = {}
     for f in sorted(glob.glob(os.path.join(a.out_dir, "*", "result.json"))):
@@ -203,6 +292,9 @@ def main():
     s.add_argument("--project", default="dyt-repro-main")
     s.add_argument("--ckpt", nargs="*", default=[], help="runs whose model file to download too")
     s.set_defaults(f=cmd_fetch)
+    s = sub.add_parser("figures"); s.add_argument("--project", default="dyt-repro-main")
+    s.add_argument("--fig_dir", default="figures"); s.add_argument("--data_dir", default="data")
+    s.set_defaults(f=cmd_figures)
     s = sub.add_parser("summary"); s.add_argument("--out_dir", default="out"); s.set_defaults(f=cmd_summary)
     a = p.parse_args()
     a.f(a)
