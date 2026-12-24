@@ -21,7 +21,10 @@ import time
 PROJECT = "dyt-repro-main"
 SEEDS = (1, 2, 3)
 
-GPT_A0 = ["--alpha0", "2"]    # best DyT start on the text model
+# Text model: alpha0 = 0.5 plus the learnable embedding scalar (1.450 with seed 1).
+# alpha0 = 2 without it is not a usable base: 1.520 with seed 1 but stuck at 2.693 with seed 2.
+GPT_A0 = ["--alpha0", "0.5"]
+EMB = ["--emb_scale"]
 VIT_A0 = ["--alpha0", "0.5"]  # paper default
 
 
@@ -47,11 +50,16 @@ def seeded(jobs, seeds=SEEDS):
     return [(f"{name}_s{s}", args + ["--seed", str(s)]) for s in seeds for name, args in jobs]
 
 
+def plus(jobs, extra):
+    return [(name, args + extra) for name, args in jobs]
+
+
 GPT_BASE = [
     ("gpt_ln",           ["--norm", "ln"]),
     ("gpt_dyt_a0.5",     ["--norm", "dyt", "--alpha0", "0.5"]),
     ("gpt_dyt_a2",       ["--norm", "dyt", "--alpha0", "2"]),
     ("gpt_dyt_a0.5_emb", ["--norm", "dyt", "--alpha0", "0.5", "--emb_scale"]),
+    ("gpt_ln_emb",       ["--norm", "ln", "--emb_scale"]),  # control: does the scalar help LN too?
 ]
 VIT_BASE = [
     ("vit_ln",  ["--norm", "ln"]),
@@ -62,12 +70,12 @@ FINETUNE = C100 + ["--epochs", "30", "--lr", "3e-4", "--warmup_epochs", "2"]
 
 GROUPS = {
     "seeds": seeded(GPT_BASE) + seeded(VIT_BASE),
-    "ladder_gpt": seeded(ladder("gpt", GPT_A0, ["--warmup_iters", "0"])),
+    "ladder_gpt": seeded(plus(ladder("gpt", GPT_A0, ["--warmup_iters", "0"]), EMB)),
     "ladder_vit": seeded(ladder("vit", VIT_A0, ["--warmup_epochs", "0"])),
-    "alpha0": seeded([(f"gpt_dyt_a{a}", ["--norm", "dyt", "--alpha0", a])
-                      for a in ("0.1", "1", "4", "8")], seeds=(1,)),
+    "alpha0": seeded([(f"gpt_dyt_a{a}_emb", ["--norm", "dyt", "--alpha0", a] + EMB)
+                      for a in ("0.1", "1", "2", "4")], seeds=(1,)),
     "lr_prec": seeded([(f"gpt_{n}_lr{lr}_{p}",
-                        ["--norm", n, "--lr", lr, "--precision", p] + (GPT_A0 if n == "dyt" else []))
+                        ["--norm", n, "--lr", lr, "--precision", p] + (GPT_A0 + EMB if n == "dyt" else []))
                        for n in ("ln", "dyt") for lr in ("3e-4", "1e-3", "3e-3") for p in ("fp16", "fp32")
                        if (lr, p) != ("1e-3", "fp16")], seeds=(1,)),  # that cell is already in "seeds"
     # CIFAR-10 model fine-tuned on CIFAR-100, and the same schedule from scratch.
