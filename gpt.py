@@ -31,6 +31,7 @@ class GPTConfig:
     alpha0: float = 0.5
     final_norm: bool = True
     place: str = "both"
+    emb_scale: bool = False  # learnable scalar init sqrt(d) after the embedding (paper, LLaMA)
 
 
 class CausalSelfAttention(nn.Module):
@@ -93,6 +94,7 @@ class GPT(nn.Module):
             h=nn.ModuleList([Block(c) for _ in range(c.n_layer)]),
             ln_f=make_norm(c.norm if c.final_norm else "none", c.n_embd, c.alpha0, c.bias),
         ))
+        self.emb_scale = nn.Parameter(torch.tensor(math.sqrt(c.n_embd))) if c.emb_scale else None
         self.lm_head = nn.Linear(c.n_embd, c.vocab_size, bias=False)
         self.transformer.wte.weight = self.lm_head.weight  # weight tying
         self.apply(self._init_weights)
@@ -115,7 +117,10 @@ class GPT(nn.Module):
     def forward(self, idx, targets=None):
         B, T = idx.size()
         pos = torch.arange(0, T, dtype=torch.long, device=idx.device)
-        x = self.transformer.drop(self.transformer.wte(idx) + self.transformer.wpe(pos))
+        x = self.transformer.wte(idx) + self.transformer.wpe(pos)
+        if self.emb_scale is not None:
+            x = x * self.emb_scale
+        x = self.transformer.drop(x)
         for blk in self.transformer.h:
             x = blk(x)
         x = self.transformer.ln_f(x)

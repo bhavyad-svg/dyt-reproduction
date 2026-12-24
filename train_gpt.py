@@ -28,6 +28,7 @@ def get_args():
     p.add_argument("--alpha0", type=float, default=0.5)
     p.add_argument("--place", default="both", choices=["both", "attn", "mlp"])
     p.add_argument("--no_final_norm", action="store_true")
+    p.add_argument("--emb_scale", action="store_true")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--precision", default="fp16", choices=["fp16", "fp32"])
     p.add_argument("--lr", type=float, default=1e-3)
@@ -121,7 +122,7 @@ def main():
 
     cfg = GPTConfig(block_size=a.block_size, vocab_size=len(chars), n_layer=a.n_layer,
                     n_head=a.n_head, n_embd=a.n_embd, dropout=a.dropout, norm=a.norm,
-                    alpha0=a.alpha0, final_norm=not a.no_final_norm, place=a.place)
+                    alpha0=a.alpha0, final_norm=not a.no_final_norm, place=a.place, emb_scale=a.emb_scale)
     model = GPT(cfg).to(device)
     n_params = model.num_params()
     print(f"[{run}] params: {n_params/1e6:.2f}M  device={device}  precision={a.precision}")
@@ -220,6 +221,15 @@ def main():
           f"{result['ms_per_step']:.1f} ms/step  diverged={result['diverged']}")
     if a.wandb:
         wandb.summary.update({k: result[k] for k in ("best_val", "diverged", "ms_per_step", "train_time_s")})
+        try:  # keep the model + results in W&B so a dead Kaggle session cannot lose them
+            art = wandb.Artifact(f"{run}-files", type="model")
+            for fn in ("best.pt", "result.json"):
+                fp = os.path.join(a.out_dir, run, fn)
+                if os.path.exists(fp):
+                    art.add_file(fp)
+            wandb.log_artifact(art)
+        except Exception as e:
+            print(f"[{run}] artifact upload failed: {e}")
         wandb.finish()
 
 
