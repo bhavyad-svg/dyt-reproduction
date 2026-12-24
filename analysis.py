@@ -118,7 +118,8 @@ def cmd_alpha(a):
 
 def plot_alpha(res, out):
     """Returns the log-log correlation of |alpha| with 1/std over layers."""
-    hist = [h for h in res["history"] if any(k.startswith("alpha/") for k in h)]
+    # W&B history rows hold every key, with None at steps where it was not logged
+    hist = [h for h in res["history"] if any(k.startswith("alpha/") and h[k] is not None for k in h)]
     xkey = "iter" if "iter" in hist[0] else "epoch"
     names = sorted(k[len("alpha/"):] for k in hist[-1] if k.startswith("alpha/"))
     if not names:
