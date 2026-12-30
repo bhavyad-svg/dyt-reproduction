@@ -1,17 +1,9 @@
-"""Dynamic Tanh (DyT) and the removal-ladder variants.
-
-DyT(x) = gamma * tanh(alpha * x) + beta        (Zhu et al., CVPR 2025, Eq. 3)
-
-Every variant in Table 1 of the proposal is one `kind` string accepted by
-`make_norm`. The model code never needs to know which one it got.
-"""
 import math
 import torch
 import torch.nn as nn
 
 
 class LayerNorm(nn.Module):
-    """LayerNorm with optional bias (nanoGPT style)."""
 
     def __init__(self, dim, bias=True, eps=1e-5):
         super().__init__()
@@ -24,14 +16,6 @@ class LayerNorm(nn.Module):
 
 
 class DyT(nn.Module):
-    """Dynamic Tanh and its ablations.
-
-    squash : 'tanh' | 'hardtanh' | 'erf' | 'identity'
-    learn_alpha : False -> alpha frozen at alpha0 (R1b)
-    use_alpha   : False -> alpha removed entirely, i.e. tanh(x) (R1)
-    affine      : False -> gamma and beta removed (R2)
-    shift       : True  -> erf(alpha*x + s) with learnable scalar s (R3e, Derf)
-    """
 
     def __init__(self, dim, alpha0=0.5, squash="tanh", use_alpha=True,
                  learn_alpha=True, affine=True, shift=False):
@@ -67,13 +51,11 @@ class DyT(nn.Module):
 
 
 class Identity(nn.Module):
-    """R7 / R4: no normalization at all."""
 
     def forward(self, x):
         return x
 
 
-# kind -> kwargs for DyT
 _DYT_KINDS = {
     "dyt":  dict(),
     "r1":   dict(use_alpha=False),
@@ -86,7 +68,6 @@ _DYT_KINDS = {
 
 
 def make_norm(kind, dim, alpha0=0.5, bias=True):
-    """kind: 'ln' | 'none' | any key of _DYT_KINDS."""
     if kind == "ln":
         return LayerNorm(dim, bias=bias)
     if kind == "none":

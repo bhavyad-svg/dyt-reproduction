@@ -1,18 +1,3 @@
-"""Figures and tables for the mid-evaluation.
-
-  python analysis.py scurve --ckpt out/gpt_ln_s1/best.pt --out scurve_gpt.png
-  python analysis.py alpha  --result out/gpt_dyt_a2_s1/result.json --out alpha_gpt.png
-  python analysis.py table  --out_dir out
-  python analysis.py fetch  --out_dir out      # pull result files of finished runs from W&B
-  python analysis.py summary --out_dir out     # mean and std over seeds
-
-scurve : records the input and the output (BEFORE gamma and beta) of every
-         LayerNorm in a trained LN model and plots them layer by layer, with the
-         best-fit c*tanh(alpha*x) on top (paper, Fig. 2).
-alpha  : learned alpha of every DyT layer against 1/std of that layer's input
-         (paper: alpha tracks 1/std), plus the alpha trajectories during training.
-table  : markdown results table from every out/*/result.json.
-"""
 import argparse
 import glob
 import json
@@ -50,7 +35,6 @@ def load_model_and_batch(ckpt_path, data_dir, device):
 
 @torch.no_grad()
 def record_layernorm_io(model, batch):
-    """(name, input, output-before-affine) for every LayerNorm, flattened to 1-D."""
     rec, hooks = [], []
     for name, m in model.named_modules():
         if isinstance(m, LayerNorm):
@@ -66,7 +50,6 @@ def record_layernorm_io(model, batch):
 
 
 def fit_tanh(x, y):
-    """Best c*tanh(alpha*x) by grid search on alpha, closed form for c."""
     best = (None, None, np.inf)
     for alpha in np.logspace(-3, 1.5, 120):
         t = np.tanh(alpha * x)
@@ -117,8 +100,6 @@ def cmd_alpha(a):
 
 
 def plot_alpha(res, out):
-    """Returns the log-log correlation of |alpha| with 1/std over layers."""
-    # W&B history rows hold every key, with None at steps where it was not logged
     hist = [h for h in res["history"] if any(k.startswith("alpha/") and h[k] is not None for k in h)]
     xkey = "iter" if "iter" in hist[0] else "epoch"
     names = sorted(k[len("alpha/"):] for k in hist[-1] if k.startswith("alpha/"))
@@ -126,7 +107,7 @@ def plot_alpha(res, out):
         raise SystemExit("no alpha/* entries in this result (is it a DyT run?)")
     xs = [h[xkey] for h in hist]
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2))
-    al = np.abs([hist[-1][f"alpha/{n}"] for n in names])  # tanh is odd: the sign of alpha is absorbed by gamma
+    al = np.abs([hist[-1][f"alpha/{n}"] for n in names])
     inv = np.array([hist[-1][f"inv_std/{n}"] for n in names])
     ax1.scatter(inv, al, color="tab:blue")
     lim = [min(inv.min(), al.min()) * 0.8, max(inv.max(), al.max()) * 1.2]
@@ -149,7 +130,6 @@ def plot_alpha(res, out):
 
 
 def plot_curves(runs, out, title):
-    """runs: {label: history rows}. Validation loss (text) or test accuracy (image) during training."""
     fig, ax = plt.subplots(figsize=(6.4, 4.2))
     for label, hist in runs.items():
         rows = [h for h in hist if h.get("val_loss") is not None or h.get("test_acc") is not None]
@@ -184,7 +164,6 @@ def cmd_table(a):
 
 
 def cmd_fetch(a):
-    """Download result.json (and optionally checkpoints) of every finished run."""
     import wandb
     api = wandb.Api()
     for r in api.runs(a.project):
@@ -204,8 +183,6 @@ def cmd_fetch(a):
 
 
 def cmd_figures(a):
-    """All mid-evaluation figures from what is stored in W&B, logged back to W&B as images.
-    Runs on CPU, so it costs no GPU quota."""
     import wandb
     api = wandb.Api()
     os.makedirs(a.fig_dir, exist_ok=True)
@@ -262,7 +239,7 @@ def cmd_figures(a):
     print("FIGURES MADE:", sorted(made))
 
 
-LADDER = [  # (suffix, label); "ln" and "dyt" are the two references
+LADDER = [
     ("ln", "LayerNorm"), ("dyt", "DyT"),
     ("r1", "R1  no α (tanh x)"), ("r1b", "R1b α frozen"), ("r2", "R2  no γ, β"),
     ("r3", "R3  hardtanh"), ("r3e", "R3e erf + shift (Derf)"), ("r3i", "R3i no squash (αx)"),
@@ -272,7 +249,6 @@ LADDER = [  # (suffix, label); "ln" and "dyt" are the two references
 
 
 def seeds_of(summ, base):
-    """[(seed, summary)] for every finished run named <base>_s<seed>."""
     out = []
     for name, s in summ.items():
         if name.startswith(base + "_s") and name[len(base) + 2:].isdigit():
@@ -281,7 +257,6 @@ def seeds_of(summ, base):
 
 
 def metric(s, vit):
-    """Lower-is-better for text (best val loss), higher-is-better for images (final accuracy, %)."""
     if s.get("diverged"):
         return None
     v = s.get("final_acc") if vit else s.get("best_val")
@@ -401,7 +376,6 @@ def transfer_table(summ):
 
 
 def make_results(summ, fig_dir):
-    """Ladder plots and all result tables from run summaries. Returns (images made, markdown)."""
     os.makedirs(fig_dir, exist_ok=True)
     made, md = {}, []
     for vit, name in ((False, "ladder_text"), (True, "ladder_vit")):
@@ -425,7 +399,6 @@ def make_results(summ, fig_dir):
 
 
 def cmd_results(a):
-    """Ladder and sweep figures and tables from W&B run summaries (CPU, seconds)."""
     import wandb
     api = wandb.Api()
     summ = {}

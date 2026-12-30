@@ -1,8 +1,3 @@
-"""Tiny pre-norm ViT (patch 4, ~4.8M params) with a swappable normalization.
-
-dim 256, depth 6, 8 heads, MLP ratio 4 on 32x32 images -> 64 patches + CLS.
-`norm` is any kind accepted by dyt.make_norm; final_norm / place work as in gpt.py.
-"""
 import math
 from dataclasses import dataclass
 

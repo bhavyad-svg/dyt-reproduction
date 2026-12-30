@@ -1,13 +1,3 @@
-"""Compact nanoGPT-style model with a swappable normalization.
-
-Matches karpathy/nanoGPT's Shakespeare-char config: 6 layers, 6 heads,
-384 channels, context 256, dropout 0.2, no biases, tied embeddings.
-
-`norm` is any kind accepted by dyt.make_norm. Ladder switches:
-  final_norm : False -> R4 (no norm before the head)
-  place      : 'both' | 'attn' | 'mlp'  -> R5a / R5b. Where the chosen norm is
-               used; the other sub-block gets a real LayerNorm.
-"""
 import math
 from dataclasses import dataclass
 
@@ -31,7 +21,7 @@ class GPTConfig:
     alpha0: float = 0.5
     final_norm: bool = True
     place: str = "both"
-    emb_scale: bool = False  # learnable scalar init sqrt(d) after the embedding (paper, LLaMA)
+    emb_scale: bool = False
 
 
 class CausalSelfAttention(nn.Module):
@@ -96,7 +86,7 @@ class GPT(nn.Module):
         ))
         self.emb_scale = nn.Parameter(torch.tensor(math.sqrt(c.n_embd))) if c.emb_scale else None
         self.lm_head = nn.Linear(c.n_embd, c.vocab_size, bias=False)
-        self.transformer.wte.weight = self.lm_head.weight  # weight tying
+        self.transformer.wte.weight = self.lm_head.weight
         self.apply(self._init_weights)
         for pn, p in self.named_parameters():
             if pn.endswith("c_proj.weight"):

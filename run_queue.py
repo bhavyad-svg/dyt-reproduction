@@ -1,14 +1,3 @@
-"""Run one or more groups of training jobs, one job per GPU at a time.
-
-    python run_queue.py seeds ladder_gpt --hours 9
-    python run_queue.py seeds --dry_run        # only list what would run
-
-* A job is skipped if out/<run>/result.json exists, or if W&B already has a
-  finished run with the same name. A new Kaggle session therefore continues
-  where the last one stopped.
-* No new job is started once --hours have passed, so the session can end cleanly.
-* Each job's log goes to logs/<run>.log
-"""
 import argparse
 import os
 import queue
@@ -21,28 +10,25 @@ import time
 PROJECT = "dyt-repro-main"
 SEEDS = (1, 2, 3)
 
-# Text model: alpha0 = 0.5 plus the learnable embedding scalar (1.450 with seed 1).
-# alpha0 = 2 without it is not a usable base: 1.520 with seed 1 but stuck at 2.693 with seed 2.
 GPT_A0 = ["--alpha0", "0.5"]
 EMB = ["--emb_scale"]
-VIT_A0 = ["--alpha0", "0.5"]  # paper default
+VIT_A0 = ["--alpha0", "0.5"]
 
 
 def ladder(prefix, a0, no_warmup):
-    """The removal ladder: each entry changes one thing relative to DyT."""
     dyt = ["--norm", "dyt"] + a0
     return [
-        (f"{prefix}_r1",  ["--norm", "r1"]),              # alpha removed
-        (f"{prefix}_r1b", ["--norm", "r1b"] + a0),        # alpha frozen
-        (f"{prefix}_r2",  ["--norm", "r2"] + a0),         # no gamma / beta
-        (f"{prefix}_r3",  ["--norm", "r3"] + a0),         # hardtanh
-        (f"{prefix}_r3e", ["--norm", "r3e"] + a0),        # erf with shift
-        (f"{prefix}_r3i", ["--norm", "r3i"] + a0),        # identity: affine only
+        (f"{prefix}_r1",  ["--norm", "r1"]),
+        (f"{prefix}_r1b", ["--norm", "r1b"] + a0),
+        (f"{prefix}_r2",  ["--norm", "r2"] + a0),
+        (f"{prefix}_r3",  ["--norm", "r3"] + a0),
+        (f"{prefix}_r3e", ["--norm", "r3e"] + a0),
+        (f"{prefix}_r3i", ["--norm", "r3i"] + a0),
         (f"{prefix}_r4",  dyt + ["--no_final_norm"]),
-        (f"{prefix}_r5a", dyt + ["--place", "attn"]),     # DyT only before attention
-        (f"{prefix}_r5b", dyt + ["--place", "mlp"]),      # DyT only before the MLP
+        (f"{prefix}_r5a", dyt + ["--place", "attn"]),
+        (f"{prefix}_r5b", dyt + ["--place", "mlp"]),
         (f"{prefix}_r6",  dyt + no_warmup),
-        (f"{prefix}_r7",  ["--norm", "none"]),            # no normalization at all
+        (f"{prefix}_r7",  ["--norm", "none"]),
     ]
 
 
@@ -59,7 +45,7 @@ GPT_BASE = [
     ("gpt_dyt_a0.5",     ["--norm", "dyt", "--alpha0", "0.5"]),
     ("gpt_dyt_a2",       ["--norm", "dyt", "--alpha0", "2"]),
     ("gpt_dyt_a0.5_emb", ["--norm", "dyt", "--alpha0", "0.5", "--emb_scale"]),
-    ("gpt_ln_emb",       ["--norm", "ln", "--emb_scale"]),  # control: does the scalar help LN too?
+    ("gpt_ln_emb",       ["--norm", "ln", "--emb_scale"]),
 ]
 VIT_BASE = [
     ("vit_ln",  ["--norm", "ln"]),
@@ -77,9 +63,7 @@ GROUPS = {
     "lr_prec": seeded([(f"gpt_{n}_lr{lr}_{p}",
                         ["--norm", n, "--lr", lr, "--precision", p] + (GPT_A0 + EMB if n == "dyt" else []))
                        for n in ("ln", "dyt") for lr in ("3e-4", "1e-3", "3e-3") for p in ("fp16", "fp32")
-                       if (lr, p) != ("1e-3", "fp16")], seeds=(1,)),  # that cell is already in "seeds"
-    # CIFAR-10 model fine-tuned on CIFAR-100, and the same schedule from scratch.
-    # The _s<seed> of the source model matches the seed of the fine-tune.
+                       if (lr, p) != ("1e-3", "fp16")], seeds=(1,)),
     "transfer": [(f"c100_{n}_{how}_s{s}",
                   FINETUNE + ["--norm", n, "--seed", str(s)] + (VIT_A0 if n == "dyt" else [])
                   + (["--init_from", f"vit_{n}_s{s}"] if how == "ft" else []))
@@ -94,7 +78,6 @@ SMOKE_ARGS = ["--n_layer", "2", "--n_head", "2", "--n_embd", "64", "--block_size
 
 
 def finished_in_wandb():
-    """Names of runs that reached the end (they have a final metric in the summary)."""
     import wandb
     done = set()
     for r in wandb.Api().runs(PROJECT):
@@ -132,7 +115,6 @@ def main():
         devices = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
         if not devices:
             sys.exit("no GPU: turn on GPU T4 x2 first")
-    # download each dataset once, before two jobs can try to do it together
     from train_gpt import load_data
     load_data("/tmp/smoke_data" if smoke else "data")
     is_vit = lambda n: re.match(r"vit|c100", n) is not None

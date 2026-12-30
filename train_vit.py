@@ -1,12 +1,3 @@
-"""Train the tiny ViT on CIFAR-10 (or CIFAR-100) with any norm variant.
-
-    python train_vit.py --norm ln  --seed 1 --run_name vit_ln_s1
-    python train_vit.py --norm dyt --seed 1 --run_name vit_dyt_s1 --wandb
-
-AdamW, cosine schedule with linear warm-up, random-crop + flip (done on the GPU
-so the data loader is never the bottleneck), fp16 autocast + grad scaler,
-gradient clipping 1.0 for every variant.
-"""
 import argparse
 import json
 import math
@@ -54,7 +45,6 @@ def get_args():
 
 
 def load_cifar(name, data_dir, fake=False):
-    """Returns uint8 tensors (N,3,32,32) and int64 labels for train and test."""
     if fake:
         g = torch.Generator().manual_seed(0)
         n_cls = 100 if name == "cifar100" else 10
@@ -69,7 +59,6 @@ def load_cifar(name, data_dir, fake=False):
 
 
 def load_pretrained(model, run, out_dir, project):
-    """Copy every weight except the head from a finished run (local file, else its W&B artifact)."""
     path = os.path.join(out_dir, run, "final.pt")
     if not os.path.exists(path):
         import wandb
@@ -89,7 +78,6 @@ def normalize(x_uint8, device):
 
 
 def augment(x):
-    """Random crop (pad 4) + horizontal flip, per-sample, on the GPU. x: float (B,3,32,32)."""
     B = x.size(0)
     padded = F.pad(x, (4, 4, 4, 4))
     i = torch.randint(0, 9, (B,), device=x.device)

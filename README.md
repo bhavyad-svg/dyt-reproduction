@@ -87,6 +87,82 @@ Only loosely. With `alpha0 = 2`, α rises with 1/std (log-log correlation 0.79 o
 
 DyT with the default `alpha0 = 0.5` learns very slowly on the text model. `alpha0 = 2` is faster on seed 1 but got stuck near loss 2.7 on seed 2 (seed 3 reached 1.84). Adding the embedding scalar fixes the slow start and reaches the lowest best loss. LayerNorm reaches its best loss around step 1500 and then overfits; DyT with the embedding scalar keeps improving until the end.
 
-## Next
-- Removal ladder: take DyT apart one piece at a time (α, γ/β, the tanh itself, which layers get it, warm-up), 3 seeds each, on both models.
-- Sweep of the starting α, a learning rate × precision sweep, and CIFAR-100 transfer.
+## Removal ladder
+
+Each row changes one thing relative to DyT. Text: α0 = 0.5 with the embedding scale. Image: α0 = 0.5. Mean ± std over 3 seeds.
+
+### Text model (best val loss)
+
+| Version | Loss |
+|---|---|
+| LayerNorm | 1.4637 ± 0.0040 |
+| DyT | 1.4495 ± 0.0064 |
+| R1: tanh(x), no α | 1.4282 ± 0.0018 |
+| R1b: α frozen | 1.4474 ± 0.0007 |
+| R2: no γ, β | 1.4417 ± 0.0116 |
+| R3: hardtanh | 1.4514 ± 0.0033 |
+| R3e: erf | 1.4491 ± 0.0035 |
+| R3i: no squash | 1.4845 ± 0.0044 |
+| R4: no final norm | 1.4853 ± 0.0063 |
+| R5a: DyT in attention only | 1.4544 ± 0.0050 |
+| R5b: DyT in MLP only | 1.4411 ± 0.0015 |
+| R6: no warm-up | 1.4709 ± 0.0139 |
+| R7: no normalization | 1.4739 ± 0.0024 |
+
+![Text ladder](figures/ladder_text.png)
+
+### Image model (final CIFAR-10 test accuracy)
+
+| Version | Accuracy |
+|---|---|
+| LayerNorm | 83.67% ± 0.66 |
+| DyT | 80.75% ± 0.51 |
+| R1: tanh(x), no α | 79.01% ± 0.99 |
+| R1b: α frozen | 80.74% ± 0.19 |
+| R2: no γ, β | 81.10% ± 0.27 |
+| R3: hardtanh | 80.96% ± 0.22 |
+| R3e: erf | 80.73% ± 0.15 |
+| R3i: no squash | 80.76% ± 0.33 |
+| R4: no final norm | 81.96% ± 0.60 |
+| R5a: DyT in attention only | 83.09% ± 0.13 |
+| R5b: DyT in MLP only | 76.04% ± 1.17 |
+| R6: no warm-up | 81.36% ± 0.24 |
+| R7: no normalization | 84.02% ± 0.23 |
+
+![ViT ladder](figures/ladder_vit.png)
+
+### Reading
+
+- Text: the squash and the final norm matter (removing either costs about 0.035 in loss). The squash shape, a learned α and γ/β matter little. Fixed α = 1 (R1) is the best version.
+- Image: the order is different. Removing the squash changes nothing, R1 is below full DyT, and DyT only in the MLP (R5b) is clearly worst.
+- Image: no normalization at all (R7) scores as high as LayerNorm, within the seed spread. So this small ViT does not need normalization on CIFAR-10, and DyT is below having none.
+
+## Starting α sweep (text, with embedding scale, 1 seed except 0.5)
+
+| α0 | 0.1 | 0.5 (3 seeds) | 1 | 2 | 4 |
+|---|---|---|---|---|---|
+| best val loss | 1.4939 | 1.4495 | 1.4260 | 1.4328 | 1.6904 |
+
+## Learning rate × precision (text, best val loss, 1 seed)
+
+| Model | lr 3e-4 fp16 / fp32 | lr 1e-3 fp16 / fp32 | lr 3e-3 fp16 / fp32 |
+|---|---|---|---|
+| LayerNorm | 1.4780 / 1.4814 | 1.4637* / 1.4695 | 1.4704 / 1.4716 |
+| DyT + emb | 1.5644 / 1.5693 | 1.4495* / 1.4528 | 1.4607 / 1.4546 |
+
+\* 3-seed mean. fp16 and fp32 differ by less than 0.01 in every pair. Both models do best at the default lr 1e-3, so the comparison above is not helped by tuning either one. At lr 3e-4 DyT falls much further behind (1.56 vs 1.48).
+
+## CIFAR-100 transfer (test accuracy, 3 seeds)
+
+30 epochs, lr 3e-4.
+
+| Model | Fine-tuned from CIFAR-10 | From scratch |
+|---|---|---|
+| LayerNorm | 57.04 ± 1.03 | 55.02 ± 0.68 |
+| DyT | 56.22 ± 0.24 | 39.78 ± 0.31 |
+
+## What did not work
+
+- Plain DyT on text got stuck (loss about 2.7) on one seed each with α0 = 0.5 and α0 = 2. The embedding scale was added to the text ladder for this reason.
+- Two early runs crashed (gpt_dyt_a2_s3, and one duplicate of gpt_dyt_a0.5_emb_s1).
+- DyT was 14-17% slower per step, not faster as the paper reports.

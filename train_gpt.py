@@ -1,11 +1,3 @@
-"""Train nanoGPT-style char model on Tiny Shakespeare with any norm variant.
-
-Defaults reproduce nanoGPT's train_shakespeare_char.py (reference best val
-loss 1.4697). Example:
-
-    python train_gpt.py --norm ln  --seed 1 --run_name gpt_ln_s1
-    python train_gpt.py --norm dyt --seed 1 --run_name gpt_dyt_s1 --wandb
-"""
 import argparse
 import json
 import math
@@ -64,7 +56,7 @@ def load_data(data_dir):
     chars = sorted(set(text))
     stoi = {c: i for i, c in enumerate(chars)}
     data = np.array([stoi[c] for c in text], dtype=np.int64)
-    n = int(0.9 * len(data))  # same 90/10 split as nanoGPT
+    n = int(0.9 * len(data))
     return data[:n], data[n:], chars
 
 
@@ -79,7 +71,6 @@ def lr_at(it, a):
 
 @torch.no_grad()
 def probe_alpha(model, x):
-    """alpha vs 1/std of each DyT layer's input (the paper's Fig. alpha-tracking)."""
     stats, hooks = {}, []
     for name, m in model.named_modules():
         if isinstance(m, DyT) and getattr(m, "use_alpha", False):
@@ -191,7 +182,7 @@ def main():
         ts = time.time()
         with amp_ctx():
             _, loss = fwd(x, y)
-        x, y = get_batch("train")  # prefetch next batch while backward runs
+        x, y = get_batch("train")
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
         gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), a.grad_clip)
@@ -203,7 +194,7 @@ def main():
         t_step += time.time() - ts
 
         lv = loss.item()
-        if not math.isfinite(lv):  # record divergence as an outcome, do not tune it away
+        if not math.isfinite(lv):
             result["diverged"], result["diverged_at"] = True, it
             print(f"[{run}] DIVERGED at iter {it}")
             if a.wandb:
@@ -221,7 +212,7 @@ def main():
           f"{result['ms_per_step']:.1f} ms/step  diverged={result['diverged']}")
     if a.wandb:
         wandb.summary.update({k: result[k] for k in ("best_val", "diverged", "ms_per_step", "train_time_s")})
-        try:  # keep the model + results in W&B so a dead Kaggle session cannot lose them
+        try:
             art = wandb.Artifact(f"{run}-files", type="model")
             for fn in ("best.pt", "result.json"):
                 fp = os.path.join(a.out_dir, run, fn)
