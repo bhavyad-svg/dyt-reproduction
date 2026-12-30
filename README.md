@@ -161,6 +161,20 @@ Each row changes one thing relative to DyT. Text: α0 = 0.5 with the embedding s
 | LayerNorm | 57.04 ± 1.03 | 55.02 ± 0.68 |
 | DyT | 56.22 ± 0.24 | 39.78 ± 0.31 |
 
+## Corrupted images (CIFAR-10-C)
+
+The same trained ViTs, tested on 19 kinds of corruption at 5 severity levels. Mean ± std over 3 seeds.
+
+| Model | Clean accuracy | CIFAR-10-C accuracy | Drop |
+|---|---|---|---|
+| LayerNorm | 83.67 | 69.05 ± 0.80 | 14.62 |
+| DyT | 80.75 | 67.11 ± 0.18 | 13.64 |
+| No normalization | 84.02 | 66.88 ± 0.39 | 17.14 |
+
+LayerNorm is the most accurate on corrupted images. The model with no normalization is level with LayerNorm on clean images but loses the most under corruption and ends up level with DyT.
+
+Run with `python eval_cifar_c.py --data CIFAR-10-C vit_ln_s1 vit_dyt_s1`.
+
 ## What did not work
 
 - Plain DyT on text got stuck (loss about 2.7) on one seed each with α0 = 0.5 and α0 = 2. The embedding scale was added to the text ladder for this reason.
