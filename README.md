@@ -175,6 +175,32 @@ LayerNorm is the most accurate on corrupted images. The model with no normalizat
 
 Run with `python eval_cifar_c.py --data CIFAR-10-C vit_ln_s1 vit_dyt_s1`.
 
+## Convergence
+
+Training needed to first reach a fixed target, mean of 3 seeds. Text targets are validation loss (checked every 250 steps, interpolated); image targets are test accuracy. Minutes are steps or epochs multiplied by the measured time per step on a T4.
+
+| Text model | steps to loss 1.6 | minutes | steps to loss 1.5 | minutes |
+|---|---|---|---|---|
+| LayerNorm | 710 | 1.4 | 1117 | 2.3 |
+| LayerNorm + emb | 764 | 1.6 | 1210 | 2.6 |
+| DyT + emb | 1450 | 3.5 | 2401 | 5.7 |
+| R7: no normalization | 761 | 1.5 | 1380 | 2.8 |
+
+| Image model | epochs to 75% | minutes | epochs to 80% | minutes |
+|---|---|---|---|---|
+| LayerNorm | 20 | 5.0 | 33 | 8.2 |
+| DyT | 21 | 6.2 | 72 | 21.1 |
+| R7: no normalization | 24 | 5.1 | 40 | 8.7 |
+
+![Convergence](figures/convergence.png)
+
+- Text: DyT needs about twice as many steps as LayerNorm and 2.5 times the time, but ends at a lower best loss because LayerNorm overfits after about step 1500.
+- Image: DyT keeps pace up to 75% and then slows down, needing about twice the epochs to reach 80%.
+- Without the embedding scale, DyT reached loss 1.5 on none of the 3 seeds with α0 = 0.5 or α0 = 2.
+- All runs use the same fixed learning-rate schedule, so these step counts hold for that schedule only.
+
+Run with `python analysis.py convergence`.
+
 ## What did not work
 
 - Plain DyT on text got stuck (loss about 2.7) on one seed each with α0 = 0.5 and α0 = 2. The embedding scale was added to the text ladder for this reason.

@@ -417,6 +417,97 @@ def cmd_results(a):
     print("RESULTS MADE:", sorted(made))
 
 
+CONVERGENCE = [
+    (False, [1.60, 1.50], [("gpt_ln", "LayerNorm"), ("gpt_ln_emb", "LayerNorm + emb"),
+        ("gpt_dyt_a0.5_emb", "DyT + emb"), ("gpt_dyt_a0.5", "DyT, alpha0 = 0.5, no emb"),
+        ("gpt_dyt_a2", "DyT, alpha0 = 2, no emb"), ("gpt_r1", "R1 tanh(x)"), ("gpt_r3i", "R3i no squash"),
+        ("gpt_r6", "R6 no warm-up"), ("gpt_r7", "R7 no normalization")]),
+    (True, [75.0, 80.0], [("vit_ln", "LayerNorm"), ("vit_dyt", "DyT"), ("vit_r1", "R1 tanh(x)"),
+        ("vit_r3i", "R3i no squash"), ("vit_r5b", "R5b DyT in MLP only"), ("vit_r6", "R6 no warm-up"),
+        ("vit_r7", "R7 no normalization")]),
+]
+
+
+def first_crossing(curve, target, lower):
+    for i, (x, y) in enumerate(curve):
+        if (y <= target) if lower else (y >= target):
+            if i == 0:
+                return x
+            a, b = curve[i - 1]
+            return a + (x - a) * (target - b) / (y - b)
+    return None
+
+
+def convergence_table(runs, vit, targets, groups):
+    unit, col = ("acc", "epochs") if vit else ("loss", "steps")
+    head = "".join(f" {col} to {unit} {t:g}{'%' if vit else ''} | minutes |" for t in targets)
+    L = [f"| Model |{head}", "|---|" + "---|" * (2 * len(targets))]
+    for base, label in groups:
+        found = [v for _, v in seeds_of(runs, base)]
+        if not found:
+            continue
+        speed = np.mean([spd for _, spd in found])
+        cells = []
+        for t in targets:
+            hit = [x for x in (first_crossing(c, t, not vit) for c, _ in found) if x is not None]
+            if not hit:
+                cells += ["never", "-"]
+                continue
+            note = "" if len(hit) == len(found) else f" ({len(hit)}/{len(found)} seeds)"
+            mins = np.mean(hit) * speed / (60 if vit else 60000)
+            cells += [f"{np.mean(hit):.0f}{note}", f"{mins:.1f}"]
+        L.append(f"| {label} | " + " | ".join(cells) + " |")
+    return "\n".join(L)
+
+
+def plot_convergence(curves, out):
+    fig, axs = plt.subplots(2, 2, figsize=(11, 7.6))
+    for row, (vit, name) in enumerate(((False, "Shakespeare-char"), (True, "CIFAR-10 ViT"))):
+        for label, (x, y, speed) in curves[vit].items():
+            axs[row][0].plot(x, y, lw=1.5, label=label)
+            axs[row][1].plot(np.array(x) * speed / (60 if vit else 60000), y, lw=1.5, label=label)
+        for col, xlabel in enumerate(("epoch" if vit else "training step", "training minutes")):
+            ax = axs[row][col]
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel("test accuracy (%)" if vit else "validation loss")
+            ax.set_title(f"{name}, mean of 3 seeds", fontsize=10)
+            ax.set_ylim((55, 86) if vit else (1.4, 2.2))
+            ax.grid(alpha=0.3)
+            ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    print("saved", out)
+
+
+def cmd_convergence(a):
+    import wandb
+    api = wandb.Api()
+    runs = {}
+    for r in api.runs(a.project):
+        if r.state != "finished" or not r.name.startswith(("gpt_", "vit_")):
+            continue
+        vit = r.name.startswith("vit_")
+        xk, yk = ("epoch", "test_acc") if vit else ("iter", "val_loss")
+        curve = [(h.get(xk, h.get("_step")), (100 if vit else 1) * h[yk])
+                 for h in r.scan_history() if isinstance(h.get(yk), float)]
+        runs[r.name] = (curve, r.summary.get("s_per_epoch" if vit else "ms_per_step"))
+    os.makedirs(a.fig_dir, exist_ok=True)
+    md, curves = [], {}
+    for vit, targets, groups in CONVERGENCE:
+        md += [f"### {'CIFAR-10 ViT' if vit else 'Shakespeare-char'}",
+               convergence_table(runs, vit, targets, groups), ""]
+        curves[vit] = {}
+        for base, label in ((groups[0]), (groups[1] if vit else groups[2]), (groups[-1])):
+            found = [v for _, v in seeds_of(runs, base)]
+            if found:
+                x = [p[0] for p in found[0][0]]
+                y = np.mean([[p[1] for p in c] for c, _ in found], axis=0)
+                curves[vit][label] = (x, y, np.mean([s for _, s in found]))
+    print("\n".join(md))
+    plot_convergence(curves, os.path.join(a.fig_dir, "convergence.png"))
+
+
 def cmd_summary(a):
     groups = {}
     for f in sorted(glob.glob(os.path.join(a.out_dir, "*", "result.json"))):
@@ -453,6 +544,8 @@ def main():
     s.set_defaults(f=cmd_figures)
     s = sub.add_parser("results"); s.add_argument("--project", default="dyt-repro-main")
     s.add_argument("--fig_dir", default="figures"); s.set_defaults(f=cmd_results)
+    s = sub.add_parser("convergence"); s.add_argument("--project", default="dyt-repro-main")
+    s.add_argument("--fig_dir", default="figures"); s.set_defaults(f=cmd_convergence)
     s = sub.add_parser("summary"); s.add_argument("--out_dir", default="out"); s.set_defaults(f=cmd_summary)
     a = p.parse_args()
     a.f(a)
