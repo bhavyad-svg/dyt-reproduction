@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Does a Transformer need normalization?</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+#samples img { width: 64px; height: 64px; margin: 4px; cursor: pointer; image-rendering: pixelated; }
+#view { width: 128px; height: 128px; image-rendering: pixelated; border: 1px solid #ccc; }
+.models { display: flex; flex-wrap: wrap; gap: 1.5rem; margin-top: 1rem; }
+.model { flex: 1; min-width: 200px; }
+.row { display: flex; justify-content: space-between; font-size: 0.9rem; }
+.bar { height: 6px; background: #4a78c2; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<h1>Does a Transformer need normalization?</h1>
+<p>Three small Vision Transformers trained on CIFAR-10. They only know these classes: airplane, automobile, bird, cat, deer, dog, frog, horse, ship, truck.</p>
+<p><a href="https://github.com/bhavyad-svg/dyt-reproduction">Code and results</a></p>
+<p id="status">Loading models (about 60 MB)...</p>
+<div id="samples"></div>
+<p><input type="file" id="file" accept="image/*"></p>
+<canvas id="view" width="32" height="32"></canvas>
+<div class="models" id="models"></div>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script>
+const CLASSES = ["airplane", "automobile", "bird", "cat", "deer", "dog", "frog", "horse", "ship", "truck"];
+const MEAN = [0.4914, 0.4822, 0.4465];
+const STD = [0.2470, 0.2435, 0.2616];
+const MODELS = [["LayerNorm", "vit_ln"], ["Dynamic Tanh", "vit_dyt"], ["No normalization", "vit_r7"]];
+const view = document.getElementById("view");
+const ctx = view.getContext("2d", { willReadFrequently: true });
+const status = document.getElementById("status");
+let sessions = [];
+
+function softmax(v) {
+  const top = Math.max(...v);
+  const e = v.map(x => Math.exp(x - top));
+  const s = e.reduce((a, b) => a + b, 0);
+  return e.map(x => x / s);
+}
+
+async function predict(img) {
+  const side = Math.min(img.naturalWidth, img.naturalHeight);
+  ctx.imageSmoothingQuality = "high";
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, 32, 32);
+  ctx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 32, 32);
+  const px = ctx.getImageData(0, 0, 32, 32).data;
+  const x = new Float32Array(3 * 1024);
+  for (let i = 0; i < 1024; i++)
+    for (let c = 0; c < 3; c++) x[c * 1024 + i] = (px[4 * i + c] / 255 - MEAN[c]) / STD[c];
+  const box = document.getElementById("models");
+  const results = [];
+  for (const [label, session] of sessions) {
+    const out = await session.run({ image: new ort.Tensor("float32", x, [1, 3, 32, 32]) });
+    const p = softmax(Array.from(out.logits.data));
+    const top = p.map((v, i) => [v, CLASSES[i]]).sort((a, b) => b[0] - a[0]).slice(0, 3);
+    results.push(`<div class="model"><h3>${label}</h3>` + top.map(([v, n]) =>
+      `<div class="row"><span>${n}</span><span>${(100 * v).toFixed(1)}%</span></div><div class="bar" style="width:${100 * v}%"></div>`).join("") + "</div>");
+  }
+  box.innerHTML = results.join("");
+}
+
+function show(src) {
+  const img = new Image();
+  img.onload = () => predict(img);
+  img.src = src;
+}
+
+async function start() {
+  for (const [label, name] of MODELS)
+    sessions.push([label, await ort.InferenceSession.create(`weights/${name}.onnx`)]);
+  status.textContent = "Pick a test image or upload your own.";
+  for (let i = 0; i < 10; i++) {
+    const img = document.createElement("img");
+    img.src = `samples/${i}.png`;
+    img.alt = CLASSES[i];
+    img.onclick = () => show(img.src);
+    document.getElementById("samples").appendChild(img);
+  }
+  document.getElementById("file").onchange = e => {
+    if (e.target.files[0]) show(URL.createObjectURL(e.target.files[0]));
+  };
+}
+
+start().catch(e => { status.textContent = "Could not load the models: " + e.message; });
+</script>
+</body>
+</html>
